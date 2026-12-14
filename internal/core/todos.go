@@ -869,7 +869,15 @@ func (t *Tx) changeTodo(td *Todo, ch *todoChange) error {
 	}
 	t.Reindex("Todo", td.ID)
 	if status != td.Status {
-		return t.Event("Todo", td.ID, "todo.status", map[string]any{"from": td.Status, "to": status})
+		if err := t.Event("Todo", td.ID, "todo.status", map[string]any{"from": td.Status, "to": status}); err != nil {
+			return err
+		}
+	}
+	// Its due date moved or came off (todo.due): whoever's on it may hear.
+	if d, ok := ch.fields["due_on"]; ok {
+		if to := workDate(str(d)); to != td.DueOn {
+			return t.Event("Todo", td.ID, "todo.due", map[string]any{"from": nullable(td.DueOn), "to": nullable(to)})
+		}
 	}
 	return nil
 }

@@ -148,7 +148,7 @@ are the Rails core's, with the same payloads:
 
 `client.created`, `engagement.created`, `engagement.closed` (`outcome`,
 `reason`), `engagement.reopened`, `engagement.erased`, `todo.created`,
-`todo.status` (`from`, `to`), `todo.converted`, `agreement.sent`,
+`todo.status` (`from`, `to`), `todo.assigned` (`user_id`, `name`: someone was put on it), `todo.due` (`from`, `to`: ISO dates or null), `todo.converted`, `agreement.sent`,
 `agreement.emailed`, `agreement.approved`, `agreement.changes_requested`,
 `commitment.added`, `commitment.done`, `commitment.missed`,
 `commitment.dropped`, `request.received`, `request.replied`,

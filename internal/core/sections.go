@@ -62,6 +62,8 @@ func (t *Tx) cascade(typ string, id int64) error {
 	}
 	for _, q := range []string{
 		`DELETE FROM custom_values WHERE subject_type = ? AND subject_id = ?`,
+		// Notifications of what happened to it go with its history.
+		`DELETE FROM notifications WHERE source_type = 'Event' AND source_id IN (SELECT id FROM events WHERE subject_type = ? AND subject_id = ?)`,
 		`DELETE FROM events WHERE subject_type = ? AND subject_id = ?`,
 	} {
 		if _, err := t.Exec(q, typ, id); err != nil {

@@ -1,9 +1,9 @@
 <script>
   // Settings › Your account, for everyone: choices that are yours alone.
-  // In three tabs (?tab=), each card saving on its own: Profile (your name,
+  // In four tabs (?tab=), each card saving on its own: Profile (your name,
   // address and picture), Sign-in and security (your password, the ways you
-  // sign in: an emailed link, Google…, and two-factor) and Preferences
-  // (your text size and your menu). The old anchors (#two-factor, #sign-in,
+  // sign in: an emailed link, Google…, and two-factor), Notifications (which
+  // you also get by email) and Preferences (your text size and your menu). The old anchors (#two-factor, #sign-in,
   // #menu) still open their tab.
   import SettingsLayout from "$lib/layout/SettingsLayout.svelte";
   import * as Card from "$lib/components/ui/card/index.js";
@@ -21,6 +21,7 @@
   import ArrowDown from "@lucide/svelte/icons/arrow-down";
   import Lock from "@lucide/svelte/icons/lock";
   import RecoveryCodes from "./RecoveryCodes.svelte";
+  import NotificationEmails from "./NotificationEmails.svelte";
   import { api, get, patch, post, del } from "$lib/api.js";
   import { session } from "$lib/session.svelte.js";
   import { router } from "$lib/router.svelte.js";
@@ -40,7 +41,7 @@
   let codes = $state(null);
   let askPassword = $state(null), passwordInput = $state(""), passwordBusy = $state(false);
 
-  const tabs = pageTabs(["profile", "security", "preferences"], { hashes: { "sign-in": "security", "two-factor": "security", menu: "preferences" } });
+  const tabs = pageTabs(["profile", "security", "notifications", "preferences"], { hashes: { "sign-in": "security", "two-factor": "security", menu: "preferences" } });
 
   const notice = router.query.get("notice"), alert = router.query.get("alert");
   if (notice) toast(notice);
@@ -168,6 +169,7 @@
       <Tabs.List aria-label="Your account">
         <Tabs.Trigger value="profile">Profile</Tabs.Trigger>
         <Tabs.Trigger value="security">Sign-in and security</Tabs.Trigger>
+        <Tabs.Trigger value="notifications">Notifications</Tabs.Trigger>
         <Tabs.Trigger value="preferences">Preferences</Tabs.Trigger>
       </Tabs.List>
       <Tabs.Content value="profile">
@@ -306,6 +308,10 @@
             {/if}
           </Card.Content>
         </Card.Root>
+      </Tabs.Content>
+
+      <Tabs.Content value="notifications">
+        <NotificationEmails userId={account.id} bind:values={account.notification_emails} email={account.email_address} />
       </Tabs.Content>
 
       <Tabs.Content value="preferences" class="flex flex-col gap-6">

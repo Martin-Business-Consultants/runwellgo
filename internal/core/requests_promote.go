@@ -375,11 +375,7 @@ func (t *Tx) reqInsertTodo(engagementID int64, title string, description any, ow
 		return 0, err
 	}
 	if owner != 0 {
-		var assigner any
-		if t.Actor != nil && t.Actor.User != nil {
-			assigner = t.Actor.User.Person().ID
-		}
-		if _, err := t.Exec(`INSERT INTO assignments (todo_id, user_id, assigner_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`, id, owner, assigner, now, now); err != nil {
+		if err := t.addAssignment(id, owner); err != nil {
 			return 0, err
 		}
 	}

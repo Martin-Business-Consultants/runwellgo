@@ -647,6 +647,9 @@ func (e pluginEnv) addWork(t *Tx, key string, w plugin.Work) (map[string]any, er
 		if _, err := t.Exec(`INSERT INTO assignments (todo_id, user_id, assigner_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`, id, w.OwnerID, creator, now.DB(), now.DB()); err != nil {
 			return nil, err
 		}
+		if err := t.recordAssigned(id, w.OwnerID); err != nil {
+			return nil, err
+		}
 	}
 	if err := t.Event("Todo", id, "todo.created", map[string]any{"plugin": key}); err != nil {
 		return nil, err

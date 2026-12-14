@@ -71,9 +71,25 @@ func (t *Tx) lead(todoID, userID int64) error {
 
 func (t *Tx) addAssignment(todoID, userID int64) error {
 	now := store.Now().DB()
-	_, err := t.Exec(`INSERT INTO assignments (todo_id, user_id, assigner_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)
+	res, err := t.Exec(`INSERT INTO assignments (todo_id, user_id, assigner_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT (todo_id, user_id) DO NOTHING`, todoID, userID, t.actorPersonID(), now, now)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil // already on it
+	}
+	return t.recordAssigned(todoID, userID)
+}
+
+// recordAssigned puts who was put on a todo in its history (todo.assigned),
+// so they hear (notifyTodoEvent).
+func (t *Tx) recordAssigned(todoID, userID int64) error {
+	var name string
+	if err := t.QueryRow(`SELECT COALESCE(NULLIF(name, ''), email_address) FROM users WHERE id = ?`, userID).Scan(&name); err != nil && !isNoRows(err) {
+		return err
+	}
+	return t.Event("Todo", todoID, "todo.assigned", map[string]any{"user_id": userID, "name": name})
 }
 
 // firstAssignee is whoever came on first, 0 for nobody.

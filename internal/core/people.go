@@ -239,7 +239,13 @@ func (a *App) personJSON(ctx context.Context, c *Ctx, p *User) (Obj, error) {
 		summary += ", two-factor on"
 	}
 	summary += "."
+	// Which notifications they also get by email (update_notification_emails changes them).
+	emails, err := a.notificationEmailsJSON(ctx, p.ID)
+	if err != nil {
+		return nil, err
+	}
 	return a.agentRef("User", p.ID, "", p.DisplayName(), fmt.Sprintf("/settings/people/%d", p.ID)).
+		Set("notification_emails", emails).
 		Set("summary", summary).Set("name", p.Name).Set("email_address", p.Email).Set("role", p.Role).
 		Set("active", p.Active()).Set("two_factor", tf.On()).Set("open_sessions", len(sessions)).
 		Set("connected_apps", orEmpty(connections)).Set("recent_sign_ins", orEmpty(signIns)).

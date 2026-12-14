@@ -23,7 +23,7 @@ func init() { routeSets = append(routeSets, (*App).accountRoutes) }
 
 func (a *App) accountRoutes(mux *http.ServeMux) {
 	a.handle(mux, "GET /api/settings/account", a.showAccount, tool("show_account", "Show your account settings",
-		note("Your own choices: text size (blank follows the install's default).")))
+		note("Your own choices: text size (blank follows the install's default), and which notifications you also get by email (notification_emails; update_notification_emails with your id changes them).")))
 	a.handle(mux, "PATCH /api/settings/account", a.updateAccount, tool("update_account", "Change your account settings",
 		note("Set your own text size, or blank to follow the install's default. name changes the name people see; email_address (with password_challenge, your password) the address you sign in with."),
 		body("user", `{text_size: small|default|large|larger|"", name, email_address, password_challenge}`, true)))
@@ -122,7 +122,11 @@ func (a *App) accountJSON(ctx context.Context, me *User) (Obj, error) {
 	for _, k := range providers {
 		provs = append(provs, O("key", k, "name", a.providerName(ctx, k)))
 	}
-	return O("summary", summary, "id", me.ID, "name", me.Name, "email_address", me.Email, "role", me.Role,
+	emails, err := a.notificationEmailsJSON(ctx, me.ID)
+	if err != nil {
+		return nil, err
+	}
+	return O("summary", summary, "id", me.ID, "notification_emails", emails, "name", me.Name, "email_address", me.Email, "role", me.Role,
 		"text_size", ts, "install_text_size", s.TextSize, "text_sizes", choicesObj(TextSizes), "passwordless", passwordless,
 		"providers_only", s.ProvidersOnly && me.Role != "owner",
 		"two_factor", O("on", tf.On(), "since", since, "recovery_codes_left", len(tf.Codes), "required", s.RequireTwoFactor),

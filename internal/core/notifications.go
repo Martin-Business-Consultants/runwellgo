@@ -12,7 +12,9 @@ import (
 )
 
 // Notifications (Fizzy's): what reaches a person. A mention makes one for
-// its person (the Notifier), emailed as it's made; the person reads it by
+// its person (the Notifier), and so does what happens to work they're on
+// (notifications_todos.go), emailed as it's made when they want that kind
+// by email (notification_emails.go); the person reads it by
 // opening it, or marks it read or unread, or all read at once. The sidebar
 // counts the unread.
 
@@ -58,17 +60,21 @@ func (t *Tx) notifyMention(mentionID, mentioner, mentionee int64) error {
 		return err
 	}
 	a := t.App
-	t.AfterCommit(func(ctx context.Context) {
-		m, err := a.notificationMail(ctx, id)
-		if err != nil {
-			a.log.Warn("notification mail", "notification", id, "err", err)
-			return
-		}
-		if m != nil {
-			a.mailLater(*m)
-		}
-	})
+	t.AfterCommit(func(ctx context.Context) { a.mailNotification(ctx, id) })
 	return nil
+}
+
+// mailNotification emails a notification, when its person wants its kind by
+// email (notification_emails.go).
+func (a *App) mailNotification(ctx context.Context, id int64) {
+	m, err := a.notificationMail(ctx, id)
+	if err != nil {
+		a.log.Warn("notification mail", "notification", id, "err", err)
+		return
+	}
+	if m != nil {
+		a.mailLater(*m)
+	}
 }
 
 // firstName is a name's first word.
@@ -94,13 +100,13 @@ func familiarName(name string) string {
 }
 
 // notificationMail is the email for a notification (NotificationMailer):
-// who mentioned the person, their words, and a link to open it.
+// what it is, its words, a link to open it and why its person got it; nil
+// when they don't want this kind by email.
 func (a *App) notificationMail(ctx context.Context, id int64) (*mail.Message, error) {
-	var to, mentionerName, sourceType string
-	var sourceID int64
-	err := a.store.QueryRowContext(ctx, `SELECT u.email_address, COALESCE(NULLIF(c.name, ''), c.email_address), m.source_type, m.source_id
-		FROM notifications n JOIN users u ON u.id = n.user_id JOIN mentions m ON m.id = n.source_id AND n.source_type = 'Mention'
-		JOIN users c ON c.id = m.mentioner_id WHERE n.id = ?`, id).Scan(&to, &mentionerName, &sourceType, &sourceID)
+	var userID, sourceID int64
+	var to, sourceType string
+	err := a.store.QueryRowContext(ctx, `SELECT n.user_id, u.email_address, n.source_type, n.source_id
+		FROM notifications n JOIN users u ON u.id = n.user_id WHERE n.id = ?`, id).Scan(&userID, &to, &sourceType, &sourceID)
 	if isNoRows(err) {
 		return nil, nil
 	} else if err != nil {
@@ -110,13 +116,47 @@ func (a *App) notificationMail(ctx context.Context, id int64) (*mail.Message, er
 	if err != nil {
 		return nil, err
 	}
+	var kind, subject, content, reason string
+	switch sourceType {
+	case "Mention":
+		var mentionerName, onType string
+		var onID int64
+		err := a.store.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(c.name, ''), c.email_address), m.source_type, m.source_id
+			FROM mentions m JOIN users c ON c.id = m.mentioner_id WHERE m.id = ?`, sourceID).Scan(&mentionerName, &onType, &onID)
+		if isNoRows(err) {
+			return nil, nil
+		} else if err != nil {
+			return nil, err
+		}
+		kind, subject, reason = "mention", firstName(mentionerName)+" mentioned you", "someone mentioned you"
+		content = mentionableContent(ctx, a.store, onType, onID)
+	case "Event":
+		var evKind string
+		var payload store.JSON
+		err := a.store.QueryRowContext(ctx, `SELECT kind, payload FROM events WHERE id = ?`, sourceID).Scan(&evKind, &payload)
+		if isNoRows(err) {
+			return nil, nil
+		} else if err != nil {
+			return nil, err
+		}
+		notices, err := a.eventNotices(ctx, []int64{sourceID})
+		if err != nil {
+			return nil, err
+		}
+		kind = todoEventKind(evKind, payload.Map())
+		subject, content, reason = notices[sourceID].Title, notices[sourceID].Excerpt, todoEventReason(s, kind)
+	default:
+		return nil, nil
+	}
+	if wants, err := a.emailsNotification(ctx, a.store, userID, kind); err != nil || !wants {
+		return nil, err
+	}
 	brand := a.BrandName(ctx)
-	first := firstName(mentionerName)
-	content := mentionableContent(ctx, a.store, sourceType, sourceID)
 	url := fmt.Sprintf("%s/notifications/%d", a.BaseURL(), id)
-	subject := first + " mentioned you"
+	choose := a.BaseURL() + "/settings/account?tab=notifications"
 	text := brand + "\n" + strings.Repeat("=", len([]rune(brand))) + "\n\n" +
-		first + " mentioned you:\n\n> " + railsTruncate(content, 250) + "\n\nOpen it: " + url + "\n\n--\nYou're getting this because someone mentioned you.\n"
+		subject + ":\n\n> " + railsTruncate(content, 250) + "\n\nOpen it: " + url +
+		"\n\nChoose which notifications you get by email: " + choose + "\n\n--\nYou're getting this because " + reason + ".\n"
 	color := s.BrandColor()
 	radius := map[string]string{"sharp": "3px", "round": "999px"}[s.Radius]
 	if radius == "" {
@@ -134,7 +174,8 @@ func (a *App) notificationMail(ctx context.Context, id int64) (*mail.Message, er
 		`<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:24px 0 8px;"><tr><td bgcolor="` + color + `" style="border-radius:` + radius + `;background:` + color + `;">` +
 		`<a href="` + esc(url) + `" style="display:inline-block;padding:12px 24px;border-radius:` + radius + `;color:#ffffff;font-size:16px;font-weight:600;line-height:1.2;text-decoration:none;">Open it</a></td></tr></table>` +
 		`<p style="color:#8a8c93;font-size:13px;line-height:1.5;margin:0 0 16px;word-break:break-all;">Button not working? Paste this into your browser: <a href="` + esc(url) + `" style="color:#8a8c93;">` + esc(url) + `</a></p>` +
-		`</div><p style="color:#8a8c93;font-size:13px;line-height:1.5;margin:16px 0 0;">You’re getting this because someone mentioned you.</p></div></body></html>`
+		`<p style="color:#8a8c93;font-size:13px;line-height:1.5;margin:0;">Choose which notifications you get by email on <a href="` + esc(choose) + `" style="color:#8a8c93;">your Notifications tab</a>.</p>` +
+		`</div><p style="color:#8a8c93;font-size:13px;line-height:1.5;margin:16px 0 0;">You’re getting this because ` + esc(reason) + `.</p></div></body></html>`
 	return &mail.Message{To: []string{to}, Subject: subject, Text: text, HTML: body}, nil
 }
 
@@ -148,8 +189,9 @@ type notificationRow struct {
 }
 
 const notificationQuery = `SELECT n.id, n.creator_id, COALESCE(NULLIF(c.name, ''), c.email_address, ''), n.source_id, n.unread_count,
-		COALESCE(m.source_type, ''), COALESCE(m.source_id, 0), n.read_at, n.created_at, n.source_type
-	FROM notifications n LEFT JOIN users c ON c.id = n.creator_id LEFT JOIN mentions m ON m.id = n.source_id AND n.source_type = 'Mention'`
+		COALESCE(m.source_type, ev.subject_type, ''), COALESCE(m.source_id, ev.subject_id, 0), n.read_at, n.created_at, n.source_type
+	FROM notifications n LEFT JOIN users c ON c.id = n.creator_id LEFT JOIN mentions m ON m.id = n.source_id AND n.source_type = 'Mention'
+	LEFT JOIN events ev ON ev.id = n.source_id AND n.source_type = 'Event'`
 
 // notifications are the person's notifications matching where, in Fizzy's
 // order (unread first, then latest read; newest first within each).
@@ -187,6 +229,16 @@ func (a *App) notificationsJSON(ctx context.Context, list []notificationRow) ([]
 	if err != nil {
 		return nil, err
 	}
+	var eventIDs []int64
+	for _, n := range list {
+		if n.SourceType == "Event" {
+			eventIDs = append(eventIDs, n.SourceID)
+		}
+	}
+	events, err := a.eventNotices(ctx, eventIDs)
+	if err != nil {
+		return nil, err
+	}
 	excerpts := map[searchRef]string{}
 	out := make([]Obj, len(list))
 	for i, n := range list {
@@ -207,6 +259,14 @@ func (a *App) notificationsJSON(ctx context.Context, list []notificationRow) ([]
 			about = a.agentRef(ref.Type, ref.ID, info.Ref, info.Display, info.Path)
 			path = info.Path
 			head = O("ref", info.HeadRef, "name", info.HeadName)
+		}
+		if ev, ok := events[n.SourceID]; ok && n.SourceType == "Event" {
+			// Something that happened to work they're on: its own words.
+			out[i] = O("id", n.ID, "summary", ev.Title, "about", about, "created_at", n.CreatedAt, "read", n.ReadAt.Valid,
+				"read_at", n.ReadAt, "unread_count", n.UnreadCount,
+				"creator", userRef(n.CreatorID, n.CreatorName), "creator_familiar_name", familiarName(n.CreatorName),
+				"title", ev.Title, "excerpt", railsTruncate(ev.Excerpt, 200), "target", head, "path", path)
+			continue
 		}
 		if _, ok := excerpts[ref]; !ok {
 			excerpts[ref] = mentionableContent(ctx, a.store, ref.Type, ref.ID)

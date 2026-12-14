@@ -1,7 +1,7 @@
 <script>
-  // Someone on the team: their details and role, their password, how they
-  // sign in (browsers, connected apps, two-factor, recent sign-ins), and
-  // their access.
+  // Someone on the team: their details and role, their password, which
+  // notifications they also get by email, how they sign in (browsers,
+  // connected apps, two-factor, recent sign-ins), and their access.
   import SettingsLayout from "$lib/layout/SettingsLayout.svelte";
   import * as Card from "$lib/components/ui/card/index.js";
   import * as Field from "$lib/components/ui/field/index.js";
@@ -22,6 +22,7 @@
   import { focusInvalid } from "$lib/forms.js";
   import { go } from "$lib/router.svelte.js";
   import PersonRemoveDialog from "./PersonRemoveDialog.svelte";
+  import NotificationEmails from "./NotificationEmails.svelte";
 
   let { params } = $props();
   // svelte-ignore state_referenced_locally
@@ -140,6 +141,15 @@
             {/if}
           </Card.Content>
         </Card.Root>
+
+        <section aria-labelledby="notification-emails" class="flex flex-col gap-3">
+          <h2 id="notification-emails" class="text-base font-semibold">Notification emails</h2>
+          {#if person.you}
+            <p class="text-muted-foreground text-sm">Choose yours in <a href="/settings/account?tab=notifications" class="underline underline-offset-4">Your account</a>.</p>
+          {:else}
+            <NotificationEmails userId={person.id} bind:values={person.notification_emails} you={false} name={person.display_name} email={person.email_address} />
+          {/if}
+        </section>
       </div>
 
       <div class="flex flex-col gap-4">

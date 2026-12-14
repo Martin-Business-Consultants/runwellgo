@@ -10,6 +10,7 @@ import (
 	ai "github.com/Martin-Business-Consultants/runwellgo/plugins/ai"
 	"github.com/Martin-Business-Consultants/runwellgo/plugins/chat"
 	"github.com/Martin-Business-Consultants/runwellgo/plugins/hello"
+	"github.com/Martin-Business-Consultants/runwellgo/plugins/invoicing"
 	myday "github.com/Martin-Business-Consultants/runwellgo/plugins/my_day"
 	"github.com/Martin-Business-Consultants/runwellgo/plugins/reports"
 	"github.com/Martin-Business-Consultants/runwellgo/plugins/runners"
@@ -37,7 +38,7 @@ func PluginTables(ctx context.Context, db *store.DB) error {
 // run (plugin.Host.EnsureDefaults), the rest wait for an owner to install
 // them from Settings › Plugins.
 func builtinPlugins() []*plugin.Module {
-	return []*plugin.Module{hello.Module(), timetracking.Module(), myday.Module(), websitechecklist.Module(), ai.Module(), chat.Module(), reports.Module(), runners.Module()}
+	return []*plugin.Module{hello.Module(), timetracking.Module(), myday.Module(), websitechecklist.Module(), ai.Module(), chat.Module(), reports.Module(), runners.Module(), invoicing.Module()}
 }
 
 func init() {
