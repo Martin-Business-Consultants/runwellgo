@@ -25,7 +25,7 @@ var ErrNewerRails = errors.New("it's from Runwell 6 or later (works and tasks), 
 // table and no todos.
 func newerRails(ctx context.Context, path string) (bool, error) {
 	if _, err := os.Stat(path); err != nil {
-		return false, nil //nolint:nilerr // no database, nothing to tell
+		return false, nil
 	}
 	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
 	if err != nil {
