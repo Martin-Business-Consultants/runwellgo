@@ -234,6 +234,9 @@ func check(ctx context.Context, path string, rep *Report) error {
 	if err := db.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&integrity); err != nil || integrity != "ok" {
 		return fmt.Errorf("%w: the database is damaged (%s%v)", ErrInvalid, integrity, errOr(err))
 	}
+	if newer, err := newerRailsDB(ctx, db); err != nil || newer {
+		return fmt.Errorf("%w: %w", ErrInvalid, errors.Join(ErrNewerRails, err))
+	}
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM users WHERE agent_owner_id IS NULL AND deactivated_at IS NULL`).Scan(&rep.People); err != nil {
 		return fmt.Errorf("%w: the database isn't Runwell's (%w)", ErrInvalid, err)
 	}

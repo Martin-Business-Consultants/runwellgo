@@ -287,6 +287,13 @@ func serve(ctx context.Context, stop func(), args []string) (err error) {
 	} else if aside != "" {
 		cfg.Logger.Info("imported a backup; the install it replaced is kept", "kept_in", aside)
 	}
+	// A database this build can't open, put in place by an import from
+	// before imports checked for it: the install it replaced goes back.
+	if from, rejected, err := backup.RestoreReplaced(ctx, cfg.DataDir); err != nil {
+		return err
+	} else if from != "" {
+		cfg.Logger.Warn("the imported database is from Runwell 6 or later, which this Runwell can't open: put back the install it replaced", "restored_from", from, "imported_kept_in", rejected)
+	}
 	// One install per data directory (SITE_KEY): a volume shared by mistake isn't.
 	if err := datalock.ClaimForSite(cfg.DataDir, os.Getenv("SITE_KEY")); err != nil {
 		return err
