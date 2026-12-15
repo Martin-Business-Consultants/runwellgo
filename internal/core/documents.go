@@ -74,7 +74,7 @@ type documentRow struct {
 	// ContactID is the client's contact who uploaded it in the portal.
 	ContactID   int64
 	ContactName string
-	CreatedAt                           store.Time
+	CreatedAt   store.Time
 }
 
 // documentsJSON are the documents matching where, latest first
