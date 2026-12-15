@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -41,6 +42,56 @@ func newerRailsDB(ctx context.Context, db *sql.DB) (bool, error) {
 		(SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'tasks'),
 		(SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'todos')`).Scan(&tasks, &todos)
 	return tasks > 0 && todos == 0, err
+}
+
+// ConvertInPlace converts the database in place when it's in the Rails
+// core's newer layout, first copying it (with its journal files) to
+// DATA_DIR/before-convert-<time>/, and asks for the search index to be
+// rebuilt. It answers where the original went, "" when nothing changed.
+func ConvertInPlace(ctx context.Context, dataDir string) (kept string, conv *Converted, err error) {
+	current := filepath.Join(dataDir, Database)
+	if bad, err := newerRails(ctx, current); err != nil || !bad {
+		return "", nil, err
+	}
+	kept = filepath.Join(dataDir, "before-convert-"+time.Now().UTC().Format("20060102-150405"))
+	if err := os.MkdirAll(kept, 0o750); err != nil {
+		return "", nil, err
+	}
+	entries, err := os.ReadDir(dataDir)
+	if err != nil {
+		return "", nil, err
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasPrefix(e.Name(), Database) {
+			if err := copyFile(filepath.Join(dataDir, e.Name()), filepath.Join(kept, e.Name())); err != nil {
+				return "", nil, fmt.Errorf("keeping a copy before converting: %w", err)
+			}
+		}
+	}
+	if conv, err = convertNewerRails(ctx, current, "6 or later"); err != nil {
+		return "", nil, err
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, ReindexFile), nil, 0o640); err != nil { //nolint:gosec // 0640, as the database is
+		return "", nil, err
+	}
+	return kept, conv, nil
+}
+
+func copyFile(from, to string) error {
+	in, err := os.Open(from) //nolint:gosec // the data directory's own database
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640) //nolint:gosec // beside it, as it is
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }
 
 // RestoreReplaced puts back the install an import replaced when the database

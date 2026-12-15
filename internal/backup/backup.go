@@ -76,6 +76,9 @@ type Report struct {
 	// Skipped are a data export's tables this Runwell doesn't have (a Rails
 	// plugin's), left out.
 	Skipped []string `json:"skipped,omitempty"`
+	// Converted is what bringing a newer Rails core's backup back to this
+	// build's layout changed (convert.go); nil when it needed none.
+	Converted *Converted `json:"converted,omitempty"`
 }
 
 // Options are what an import may need besides the file.
@@ -173,6 +176,11 @@ func Stage(ctx context.Context, dataDir, archive string, opts Options) (*Report,
 		}
 		rep.Bytes += n
 	}
+	conv, err := convertNewerRails(ctx, filepath.Join(stage, Database), m.RunwellVersion)
+	if err != nil {
+		return nil, err
+	}
+	rep.Converted = conv
 	if err := check(ctx, filepath.Join(stage, Database), rep); err != nil {
 		return nil, err
 	}
@@ -347,8 +355,9 @@ func Apply(dataDir string) (string, error) {
 		return "", err
 	}
 	// The search index is the database's own in a backup; a data export
-	// leaves it out, so it's rebuilt once Runwell starts.
-	if p.Report != nil && p.Report.Kind == "data" {
+	// leaves it out and a converted backup's is emptied, so it's rebuilt
+	// once Runwell starts.
+	if p.Report != nil && (p.Report.Kind == "data" || p.Report.Converted != nil) {
 		if err := os.WriteFile(filepath.Join(dataDir, ReindexFile), nil, 0o640); err != nil { //nolint:gosec // 0640, as the database is
 			return "", err
 		}

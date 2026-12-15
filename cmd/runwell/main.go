@@ -287,12 +287,19 @@ func serve(ctx context.Context, stop func(), args []string) (err error) {
 	} else if aside != "" {
 		cfg.Logger.Info("imported a backup; the install it replaced is kept", "kept_in", aside)
 	}
-	// A database this build can't open, put in place by an import from
-	// before imports checked for it: the install it replaced goes back.
-	if from, rejected, err := backup.RestoreReplaced(ctx, cfg.DataDir); err != nil {
-		return err
-	} else if from != "" {
-		cfg.Logger.Warn("the imported database is from Runwell 6 or later, which this Runwell can't open: put back the install it replaced", "restored_from", from, "imported_kept_in", rejected)
+	// A database in the Rails core's newer layout, put in place by an import
+	// from before imports converted one, is converted now (the original kept
+	// beside it); one that can't be is set aside for the install it replaced.
+	if kept, conv, err := backup.ConvertInPlace(ctx, cfg.DataDir); err != nil {
+		cfg.Logger.Error("the database is from Runwell 6 or later and couldn't be converted", "err", err)
+		from, rejected, rerr := backup.RestoreReplaced(ctx, cfg.DataDir)
+		if rerr != nil {
+			return errors.Join(err, rerr)
+		}
+		cfg.Logger.Warn("put back the install the import replaced", "restored_from", from, "imported_kept_in", rejected)
+	} else if kept != "" {
+		cfg.Logger.Warn("converted the database from Runwell 6 or later's layout", "original_kept_in", kept,
+			"contacts", conv.Contacts, "requests", conv.Requests, "client_tasks", conv.Collected, "draft_agreements", conv.Drafts)
 	}
 	// One install per data directory (SITE_KEY): a volume shared by mistake isn't.
 	if err := datalock.ClaimForSite(cfg.DataDir, os.Getenv("SITE_KEY")); err != nil {
@@ -529,6 +536,10 @@ func importBackup(ctx context.Context, args []string) (err error) {
 	} else {
 		fmt.Printf("A backup of %s, made %s by %s (Runwell %s): %d people who can sign in, %d clients, %d files.\n",
 			m.Host, m.CreatedAt, m.By, m.RunwellVersion, rep.People, rep.Clients, rep.Files)
+		if c := rep.Converted; c != nil {
+			fmt.Printf("Brought over from Runwell %s's layout: %d client users back as contacts, %d tasks from intake (waiting, or declined) back as requests, %d tasks on a client and no work into a \"Client tasks\" work order each, %d draft agreements for work that had none.\n",
+				c.From, c.Contacts, c.Requests, c.Collected, c.Drafts)
+		}
 	}
 	if dryRun {
 		fmt.Fprintln(os.Stderr, "Dry run: nothing was changed.")

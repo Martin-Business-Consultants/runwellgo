@@ -146,6 +146,7 @@
             {#if r.skipped?.length}<p class="text-muted-foreground">Left out, as tables this Runwell doesn’t have (a Rails plugin’s): {r.skipped.join(", ")}.</p>{/if}
           {:else}
             <p class="text-muted-foreground">From {r.manifest.host}, made {dateTime(r.manifest.created_at)} by {r.manifest.by} (Runwell {r.manifest.runwell_version}): {plural(r.people, "person", "people")} who can sign in, {r.clients} {session.term("client", r.clients).toLowerCase()}, {plural(r.files, "file")}.</p>
+            {#if r.converted}<p class="text-muted-foreground">Brought over from Runwell {r.converted.from}'s layout: {plural(r.converted.contacts, "client user")} back as contacts, {plural(r.converted.requests, "task")} from intake (waiting, or declined) back as requests, {plural(r.converted.collected, "task")} on a client and no work into a “Client tasks” work order each, {plural(r.converted.drafts, "draft agreement")} for work that had none. Search is rebuilt on the first start.</p>{/if}
           {/if}
         </div>
         {#if stage === "restarting"}
