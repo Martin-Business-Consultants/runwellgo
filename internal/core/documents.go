@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"slices"
@@ -225,30 +226,40 @@ func (t *Tx) addDocuments(typ string, subjectID int64, files []*multipart.FileHe
 		if err != nil {
 			return nil, err
 		}
-		blob, err := t.putBlob(fh.Filename, fh.Header.Get("Content-Type"), f)
+		id, name, err := t.addDocument(typ, subjectID, fh.Filename, fh.Header.Get("Content-Type"), f, user, contact, visible)
 		f.Close()
-		if errors.Is(err, errTooLarge) {
-			return nil, &apierr.Error{Status: 422, Code: "invalid", Message: fh.Filename + " is over the " + humanSize(MaxUpload()) + " limit."}
-		} else if err != nil {
-			return nil, err
-		}
-		now := store.Now().DB()
-		id, err := t.Insert(`INSERT INTO documents (documentable_type, documentable_id, uploaded_by_id, uploaded_by_contact_id, client_visible, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			typ, subjectID, user, contact, visible, now, now)
 		if err != nil {
 			return nil, err
 		}
-		if err := t.attach("Document", id, "file", blob); err != nil {
-			return nil, err
-		}
-		t.Reindex("Document", id)
 		ids = append(ids, id)
-		names = append(names, blob.Filename)
+		names = append(names, name)
 	}
 	if slices.Contains(eventfulSubjects, typ) {
 		return ids, t.Event(typ, subjectID, "document.added", map[string]any{"files": names})
 	}
 	return ids, nil
+}
+
+// addDocument keeps one file on a record, without the event (the caller
+// records one for all it adds): its id and stored name.
+func (t *Tx) addDocument(typ string, subjectID int64, filename, contentType string, r io.Reader, user, contact any, visible bool) (int64, string, error) {
+	blob, err := t.putBlob(filename, contentType, r)
+	if errors.Is(err, errTooLarge) {
+		return 0, "", &apierr.Error{Status: 422, Code: "invalid", Message: filename + " is over the " + humanSize(MaxUpload()) + " limit."}
+	} else if err != nil {
+		return 0, "", err
+	}
+	now := store.Now().DB()
+	id, err := t.Insert(`INSERT INTO documents (documentable_type, documentable_id, uploaded_by_id, uploaded_by_contact_id, client_visible, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		typ, subjectID, user, contact, visible, now, now)
+	if err != nil {
+		return 0, "", err
+	}
+	if err := t.attach("Document", id, "file", blob); err != nil {
+		return 0, "", err
+	}
+	t.Reindex("Document", id)
+	return id, blob.Filename, nil
 }
 
 // document is one document; notFound when there's none.
@@ -277,6 +288,12 @@ func (a *App) updateDocument(c *Ctx) error {
 		return err
 	}
 	visible := boolOf(body["client_visible"])
+	// A plugin may keep it from the client (a file in a locked folder).
+	if visible {
+		if err := a.plugins.CheckSharing(ctx, fmt.Sprintf("Document:%d", id)); err != nil {
+			return err
+		}
+	}
 	err = a.write(ctx, c.Actor, func(t *Tx) error {
 		return t.update("documents", id, map[string]any{"client_visible": visible})
 	})

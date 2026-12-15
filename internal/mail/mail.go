@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"encoding/base64"
 	"fmt"
 	"mime"
 	"mime/quotedprintable"
@@ -34,6 +35,15 @@ type Message struct {
 	// Headers are more headers, by name (Auto-Submitted, In-Reply-To); a
 	// Message-ID here replaces the one made up.
 	Headers map[string]string `json:"headers,omitempty"`
+	// Attachments go with it as files (a PDF to sign).
+	Attachments []Attachment `json:"attachments,omitempty"`
+}
+
+// Attachment is a file sent with a message.
+type Attachment struct {
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type"`
+	Data        []byte `json:"data"`
 }
 
 // Config is the SMTP server and the default sender (Settings › Email, with
@@ -131,7 +141,40 @@ func Compose(cfg Config, m Message) (from string, rcpt []string, msg []byte, err
 			head = append(head, [2]string{name, v})
 		}
 	}
+	if len(m.Attachments) > 0 {
+		return from, rcpt, buildMixed(head, m.Text, m.HTML, m.Attachments), nil
+	}
 	return from, rcpt, buildMIME(head, m.Text, m.HTML), nil
+}
+
+// buildMixed is the message with files: its body (as buildMIME writes it,
+// without the envelope's headers) and then each file, base64 in lines.
+func buildMixed(head [][2]string, text, html string, files []Attachment) []byte {
+	var b bytes.Buffer
+	for _, h := range head {
+		fmt.Fprintf(&b, "%s: %s\r\n", h[0], h[1])
+	}
+	boundary := "lp-" + strings.ToLower(strings.TrimRight(randomID(), "="))
+	fmt.Fprintf(&b, "Content-Type: multipart/mixed; boundary=%q\r\n\r\n", boundary)
+	fmt.Fprintf(&b, "--%s\r\n", boundary)
+	b.Write(buildMIME(nil, text, html))
+	for _, f := range files {
+		contentType := oneLine(f.ContentType)
+		if contentType == "" || strings.ContainsAny(contentType, "\"\\") {
+			contentType = "application/octet-stream"
+		}
+		name := mime.QEncoding.Encode("utf-8", oneLine(f.Filename))
+		fmt.Fprintf(&b, "--%s\r\n", boundary)
+		fmt.Fprintf(&b, "Content-Type: %s; name=%q\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=%q\r\n\r\n", contentType, name, name)
+		enc := base64.StdEncoding.EncodeToString(f.Data)
+		for len(enc) > 76 {
+			b.WriteString(enc[:76] + "\r\n")
+			enc = enc[76:]
+		}
+		b.WriteString(enc + "\r\n")
+	}
+	fmt.Fprintf(&b, "--%s--\r\n", boundary)
+	return b.Bytes()
 }
 
 func oneAddress(s string) (string, error) {

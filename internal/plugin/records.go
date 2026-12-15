@@ -18,8 +18,9 @@ import (
 
 // ReadTypes are the record types Records reads.
 // CustomField is the install's fields (Settings › Fields), Status the
-// model they're on (Client, Engagement, Todo).
-var ReadTypes = []string{"Client", "Contact", "Engagement", "AgreementVersion", "ScopeItem", "Todo", "Commitment", "Request", "User", "CustomField"}
+// model they're on (Client, Engagement, Todo). CustomDate is the values of
+// date fields (a launch, a renewal), each with its field and its record.
+var ReadTypes = []string{"Client", "Contact", "Engagement", "AgreementVersion", "ScopeItem", "Todo", "Commitment", "Request", "User", "CustomField", "CustomDate", "Document"}
 
 // Query asks for records of one Type: one by ID (or an engagement by Ref),
 // or a list narrowed by the filters that apply to the type, newest or most
@@ -40,7 +41,15 @@ type Query struct {
 	Status             string
 	Open               bool
 	IDs                []int64
-	Limit              int
+	// From and To (YYYY-MM-DD, either may be blank) narrow to what's dated
+	// between them: work and commitments by due date, engagements by the day
+	// they closed (closed ones only), CustomDate by its value. NoDate is work
+	// with no due date. EngagementIDs is work on any of these engagements.
+	From          string
+	To            string
+	NoDate        bool
+	EngagementIDs []int64
+	Limit         int
 }
 
 // ParseRecord reads "Type:id" (Client:12), as agents and the app name a
@@ -65,7 +74,11 @@ func (a *API) Records(ctx context.Context, q Query) ([]map[string]any, error) {
 	if q.Limit <= 0 {
 		q.Limit = 100
 	}
-	q.Limit = min(q.Limit, 500)
+	most := 500
+	if q.Type == "Document" {
+		most = 5000 // a client's library, or every one, is read whole
+	}
+	q.Limit = min(q.Limit, most)
 	return a.h.env.Records(ctx, q)
 }
 
@@ -146,6 +159,63 @@ type Event struct {
 	Record  string
 	Kind    string
 	Payload map[string]any
+}
+
+// Agreed is a client's yes given through a plugin (a document they
+// signed), at a price, on an engagement (by Ref): it becomes the
+// engagement's newest agreement version, sent and approved, so the
+// engagement is approved at AmountCents (a fixed engagement's whole price
+// the first time, the change after; a service's amount each period, at
+// Cadence). It makes no work of its own. Name, ContactID, IP and UserAgent
+// are who said yes and from where; Evidence says how (kept with the
+// approval).
+type Agreed struct {
+	Ref         string
+	Summary     string
+	AmountCents int64
+	Cadence     string // weekly, monthly or quarterly, for a service
+	ContactID   int64
+	Name        string
+	Evidence    string
+	IP          string
+	UserAgent   string
+}
+
+// Agree records a client's yes at a price (records:write): the
+// engagement's agreement.sent and agreement.approved. It answers the
+// version.
+func (a *API) Agree(ctx context.Context, w Agreed) (map[string]any, error) {
+	return a.write(ctx, w)
+}
+
+// NewClient is a client someone won (a lead): made, or ClientID's when
+// it's one on file, with its People as contacts (one with an email
+// already on the client is kept as it is), an internal Note telling the
+// story so far, and, when Work has a Title, a first piece of work.
+type NewClient struct {
+	ClientID int64
+	Name     string
+	People   []NewContact
+	Note     string // HTML
+	Work     NewWork
+}
+
+// NewContact is one of a NewClient's people.
+type NewContact struct {
+	Name, Email, Phone, Role string
+}
+
+// NewWork is a NewClient's first piece of work: Label a work type
+// (project, work_order or service), Shape fixed or recurring.
+type NewWork struct {
+	Title, Label, Shape, Description string
+}
+
+// AddClient makes a client (records:write): client.created, its
+// contacts, note.added and engagement.created. It answers the client's
+// id, name and record, with contact_ids and the work's ref when made.
+func (a *API) AddClient(ctx context.Context, c NewClient) (map[string]any, error) {
+	return a.write(ctx, c)
 }
 
 // AddNote adds a note (records:write): note.added on its record. It

@@ -107,6 +107,11 @@ answers anyone (a form on another site): 30 calls a minute from one address,
 from any origin. A route takes a body of up to 1 MB unless it sets `MaxBody`
 (at most 10 MB).
 
+A ported plugin whose public route had an address of its own (a website's form posting to the
+Rails plugin's `/leads/capture/<key>`) keeps it with the manifest's `Addresses`:
+`{Method: "POST", Path: "/leads/capture/{token}", To: "/capture/{token}"}` serves that path,
+outside `/api`, as the public route `To` names, while the plugin is on.
+
 It answers a `*plugin.Response`: `plugin.JSON(status, v)`, `plugin.Invalid(
 map[string][]string{"field": {"can't be blank"}})` for a 422 the app shows
 beside the field, or `plugin.Answer(err)` for an error the caller should see
@@ -136,6 +141,12 @@ becomes the envelope's summary). Name it as the Rails plugin named its
 
 `Wrap`/`Body` is the JSON object the route takes and how to fill it; `Params`
 are top-level body fields beside it; `Query` are query parameters.
+
+A tool that reaches a client (an email, a link to sign) sets `Confirm` to
+what it will do, as the core's own such tools do: an agent's first call
+answers `needs_confirmation` with that, and the route runs only when it calls
+again with `confirm: true`. `confirm` itself never reaches the route, so the
+route just does the thing (the app asks the person in its own dialog).
 
 ## Events
 
@@ -175,24 +186,29 @@ Handle it idempotently: it may be heard twice.
 | Method | Needs | Does |
 | --- | --- | --- |
 | `Log(msg)`, `Key()` | always | writes to the server log under the plugin's key; its key |
-| `Site(ctx)` | always | `plugin.Site{Name, URL, Locale, TimeZone, ContactEmail}` |
+| `Site(ctx)` | always | `plugin.Site{Name, URL, Locale, TimeZone, ContactEmail, LogoURL}` (`LogoURL`: Settings › Appearance's logo, open to anyone, or empty) |
+| `Logo(ctx)` | always | the logo's bytes and content type, to draw in a PDF; nil when there's none |
 | `Records(ctx, plugin.Query)` | `records:read` | records of one type, as the agent tools show them (below) |
 | `Record(ctx, "Client:12")` | `records:read` | one record by name; `plugin.ErrNoRecord` when there's none |
 | `AddNote(ctx, plugin.Note{Record, Body, Kind})` | `records:write` | a note on a Client, Engagement, ScopeItem, Todo or Request: `note.added` |
 | `AddWork(ctx, plugin.Work{Ref, Title, Description, Status, OwnerID, DueOn, ClientVisible})` | `records:write` | work on an engagement (by ref): `todo.created` |
 | `AddCommitment(ctx, plugin.Commitment{Record, Description, DueOn, OwnerKind, UserID, ContactID})` | `records:write` | a commitment on a client or engagement: `commitment.added` |
+| `AddClient(ctx, plugin.NewClient{ClientID, Name, People, Note, Work})` | `records:write` | a client someone won (a lead): made (or `ClientID`'s, on file), `People` (`{Name, Email, Phone, Role}`) as contacts who can approve (an email already on the client is kept; another client's is left off), `Note` (HTML) as an internal note, and, with `Work.Title`, a first engagement (`Label`, `Shape`, `Description`): `client.created`, `note.added`, `engagement.created`. Answers `{id, name, record, contact_ids, work: {id, ref, title}}` |
+| `Agree(ctx, plugin.Agreed{Ref, Summary, AmountCents, Cadence, ContactID, Name, Evidence, IP, UserAgent})` | `records:write` | an engagement's agreement, signed outside the core (a document signed through a plugin): a new version at that price, sent and approved as recorded, its evidence kept, no work made from it: `agreement.sent`, `agreement.approved` |
+| `AddDocuments(ctx, plugin.NewDocuments{Record, Files, Payload})` | `records:write` | files (`plugin.Upload{Filename, ContentType, Body}`) kept on a Client, Engagement, ScopeItem or Todo as the core's documents, internal, uploaded by whoever called: `document.added` (on a client or engagement, with `Payload`'s keys beside the files). Answers `{documents: [...]}`, each as `Records` reads a `Document` |
+| `ChangeDocuments(ctx, plugin.DocumentChange{ID, Filename, ClientVisible}, …)` | `records:write` | documents renamed (`Filename`: the extension is kept; blank or the same name changes nothing) or shared and unshared (`ClientVisible`), in one write; sharing asks every plugin's `CheckSharing` first. Answers `{documents: [...]}` |
 | `RecordEvent(ctx, plugin.Event{Record, Kind, Payload})` | `records:write` | an event of its own (`<key>.<what>`) in a record's history, which webhooks, listeners and other plugins hear |
 | `Metrics(ctx, plugin.MetricsQuery)` | `metrics` | the install's numbers for reports, read-only (below, "Numbers for reports") |
 | `KVGet`, `KVSet`, `KVDelete` | `storage` | a value (≤ 1 MB) under a key, ≤ 100,000 keys |
 | `KVList(ctx, prefix, after, limit)`, `KVAll`, `KVCount` | `storage` | keys under a prefix, in order, a page (≤ 1000) at a time; all; how many |
 | `KVValues(ctx, prefix)` | `storage` | keys under a prefix with their values, in order (≤ 10,000): a set of records in one read |
-| `Mail(ctx, mail.Message)` | `mail` | through Settings › Email (its sender where blank); ≤ 200 messages an hour |
+| `Mail(ctx, mail.Message)` | `mail` | through Settings › Email (its sender where blank); ≤ 200 messages an hour; `Attachments` (`mail.Attachment{Filename, ContentType, Data}`) go as files |
 | `HTTP()` | `http` | an `*http.Client` that reaches only the granted hosts (redirects too) and reads ≤ 4 MB of an answer |
 
 **Reading records.** `plugin.Query{Type, ID, Ref, ClientID, EngagementID,
 AgreementVersionID, OwnerID, Status, Open, IDs, Limit}`: `Type` is one of
 `Client`, `Contact`, `Engagement`, `AgreementVersion`, `ScopeItem`, `Todo`,
-`Commitment`, `Request` or `CustomField` (the install's fields: `key`, `label`, `kind`,
+`Commitment`, `Request`, `Document` or `CustomField` (the install's fields: `key`, `label`, `kind`,
 `model_type`; `Status` narrows them to a model's); a `Client` carries its `custom_fields` by key; the filters that make sense for the type apply
 (`Open`: engagements not closed, work not done, commitments not resolved,
 requests still open; `OwnerID`: work someone leads or is on, commitments
@@ -200,6 +216,34 @@ someone owns). At most `Limit` (100 by default, 500 at most). Each record
 starts with its agent ref (`type`, `id`, `record` "Client:12", `ref`,
 `display_name`, `url`) and has the keys its Rails jbuilder partial has
 (`clients/_client`, `todos/_todo`, …), parents as refs.
+
+**By date** ([plugins/calendar](../plugins/calendar) reads these): `From` and `To`
+(YYYY-MM-DD, either blank) narrow `Todo` and `Commitment`s by due date and
+`Engagement`s to those closed between them (by the day in the install's zone);
+`NoDate` is work with no due date; `EngagementIDs` is work on any of these
+engagements. `Type: "CustomDate"` reads the values of the date fields in use
+(a launch, a renewal), soonest first, each `{date, field: {id, key, label,
+model_type, client_visible}, subject (the Client, Engagement or Todo's ref; a
+Todo's with its status), client, engagement}`; `From`/`To`, `Status` (a
+model), `ClientID` and `EngagementID` narrow them.
+
+**Files** ([plugins/media](../plugins/media) reads these): `Type: "Document"` reads the core's
+documents kept on a client, its engagements, their scope items and its work (not requests'), newest
+first, up to 5,000 at a time (100 by default). `ClientID` narrows them to one client's (worked out
+through the record each is kept on); `ID`/`IDs` to those; `Status: "shared"` to those the client
+sees in their portal (shared, and on work the client sees). Each is the agent ref plus `filename`,
+`content_type`, `byte_size`, `width`/`height` (an analysed image's), `client_visible`, `in_portal`,
+`created_at`, `uploaded_by` / `uploaded_by_contact`, `client` (with `name`, `status`, `internal`),
+`engagement` (with `ref`), `kept_on` (the record's ref, with its `path` in the app), and
+`file_path` / `download_url` / `portal_url` (`/api/documents/12/file`, add
+`?disposition=inline` to show an image or PDF; the portal's `/api/portal/documents/12`).
+
+**A say in sharing.** A module's `CheckSharing(ctx, api, "Document:12") (reason string, err error)`
+is asked before any document is shared with a client, wherever it's flipped (the app's switch,
+`set_document_visibility`, `ChangeDocuments`), while the plugin is on with `records:read`: a reason
+refuses it (422, `{"errors": {"client_visible": [reason]}}`); an error refuses it too, as a 503 to
+try again, since a rule that couldn't be checked mustn't let a file out. Media keeps a locked
+folder's files from the portal this way.
 
 **Writing records** goes through the core: the same validation (a 422 with
 the Rails messages, through `plugin.Answer`), the same event, search
@@ -328,7 +372,8 @@ uses them all); with the plugin off or removed, none of them does anything.
 - **`portal`**: a route with `Portal: true` is served at `/api/x/<key>/…` to a client's contact
   signed in to their portal (the `rw_portal` session, with its CSRF token on writes, or their
   portal token), never to staff; `req.Contact` is `{ID, Name, Email, ClientID, ClientName,
-  CanApprove, Agent}`. It can't be public, need a capability or be an agent tool.
+  CanApprove, Agent}`. It can't be public or need a capability. With a `Tool`, it's a tool of the
+  contact's own agent (on `/portal/mcp`, beside `portal_me` and the rest), never staff's.
 - **`http:private`**: `api.PrivateHTTP()` reaches any address, this server and its local network
   included (an owner's model server). Switching a plugin on never grants it (the Settings ›
   Plugins box starts unticked); an owner ticks "Reach this server's network". Answers are read to
@@ -480,6 +525,28 @@ named; with no approvers, the person who asked. The item keeps the outcome: appr
 declined, by whom, their optional note, and done or failed with the tool's own words. With no
 approvers given, `requested_by` decides. Without the AI plugin the events go nowhere: keep
 your own state as the truth and treat the inbox as where a person is asked.
+
+### Billing through Invoicing
+
+A plugin that works out what a client owes (a usage fee) doesn't invoice on its own: it records
+events on the engagement with `api.RecordEvent`, which [plugins/invoicing](../plugins/invoicing)
+hooks, and Invoicing drafts the invoice for review and one-click send like any other.
+[plugins/ads](../plugins/ads) is the one that does (`plugins/invoicing/usage.go`):
+
+- `ads.tagged` / `ads.changed`: the engagement is billed by usage, so Invoicing drafts no flat
+  amount each period for it; `ads.untagged`: back to what was agreed.
+- `ads.month_final`, `ads.invoice_requested`, `ads.restored` (payload `statement_id`, `period`
+  the month's first day, `period_name`, `spend_cents`, `fee_cents`, `final`): draft the month's
+  fee ("Ad management, November 2026 (spend $6,500.00)"), once per engagement and month (an
+  unsent draft for the month becomes it; one someone discarded stays discarded unless asked
+  again); `ads.skipped`: discard its unsent draft.
+- Invoicing answers `invoicing.drafted` (`kind: "ads"`, `invoice_id`, `statement_id`) or
+  `invoicing.not_drafted` (`reason`), and `invoicing.discarded` when someone discards an ads
+  draft there; Ads hooks them to keep each month's state.
+
+Neither reads the other's tables, and with either off the other carries on: Ads keeps each
+month's figure (a month asked of an Invoicing that's off says so after ten minutes and can be
+asked again), and Invoicing drafts as before.
 
 ## Machines
 

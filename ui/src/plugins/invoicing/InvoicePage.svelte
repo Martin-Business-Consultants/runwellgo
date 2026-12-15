@@ -101,7 +101,7 @@
 
   async function discard() {
     const service = inv.kind === "recurring";
-    if (!(await confirm({ title: "Discard this draft?", message: service ? "Nothing is sent, and this period isn’t drafted again." : "Nothing is sent. You can draft it again from its tab.", confirmLabel: "Discard", destructive: true }))) return;
+    if (!(await confirm({ title: "Discard this draft?", message: inv.kind === "ads" ? "Nothing is sent, and Ads marks the month not billed (restore it there to draft it again)." : service ? "Nothing is sent, and this period isn’t drafted again." : "Nothing is sent. You can draft it again from its tab.", confirmLabel: "Discard", destructive: true }))) return;
     try { toast((await del(iv(`/invoices/${id}`))).summary); go("/invoices"); } catch (err) { toastError(err); }
   }
 

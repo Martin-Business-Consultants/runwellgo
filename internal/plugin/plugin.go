@@ -95,6 +95,11 @@ type Module struct {
 	// OnMentionReply takes a reply to a mention it relayed (mentions:relay)
 	// and answers the reply's id there.
 	OnMentionReply func(ctx context.Context, api *API, r MentionReply) (string, error)
+	// CheckSharing is asked before a core record ("Document:12") is shown
+	// to its client in their portal, wherever that's switched (the app, an
+	// agent, another plugin): a reason keeps it from them, the switch refused
+	// with it; "" lets it be (documents.go). It needs records:read.
+	CheckSharing func(ctx context.Context, api *API, record string) (string, error)
 }
 
 // Handler answers one of a plugin's routes.
@@ -242,6 +247,11 @@ type Manifest struct {
 	Home         []HomeSection `json:"home"`
 	Settings     *SettingsPage `json:"settings,omitempty"`
 	QuickActions []QuickAction `json:"quick_actions"`
+
+	// Addresses are paths outside /api that reach one of its public routes:
+	// the address a Rails plugin gave out (a website's form posting to
+	// /leads/capture/<key>), kept working.
+	Addresses []Address `json:"addresses,omitempty"`
 }
 
 // Capability is a permission a plugin adds, shown on Settings › People with
@@ -345,6 +355,10 @@ type Tool struct {
 	Query []ToolParam `json:"query,omitempty"`
 	// Params are top-level body fields beside Wrap ({"record": "Client:12"}).
 	Params []ToolParam `json:"params,omitempty"`
+	// Confirm, for a tool that reaches a client, says what it will do: an
+	// agent's first call answers that as a preview, and the route runs only
+	// when it calls again with confirm: true (the core's own tools' rule).
+	Confirm string `json:"confirm,omitempty"`
 }
 
 // ToolParam is one argument of a tool.
@@ -368,6 +382,14 @@ func (t TaskSpec) Interval() time.Duration {
 	}
 	d, _ := time.ParseDuration(t.Every)
 	return d
+}
+
+// Address is a path outside /api (with {name} segments) for one of the
+// plugin's public routes: POST /leads/capture/{token} → /capture/{token}.
+type Address struct {
+	Method string `json:"method"`
+	Path   string `json:"path"`
+	To     string `json:"to"`
 }
 
 // NavPage is a plugin's page in the sidebar: a screen it describes, at
@@ -511,6 +533,9 @@ type Site struct {
 	// zone name, which Go doesn't know).
 	Location     *time.Location `json:"-"`
 	ContactEmail string         `json:"contact_email"`
+	// LogoURL is where the app serves the logo from Settings › Appearance,
+	// "" when there's none (API.Logo reads its bytes).
+	LogoURL string `json:"logo_url"`
 	// MaxUpload is the largest file one upload may be, in bytes
 	// (RUNWELL_MAX_UPLOAD_MB).
 	MaxUpload int64 `json:"max_upload"`
@@ -639,8 +664,8 @@ func (m *Manifest) validateRoutes() []string {
 			switch {
 			case !m.Permissions.Portal:
 				add("routes[%d] is a portal route: it needs permissions.portal", i)
-			case r.Public || r.Capability != "" || r.Tool != nil:
-				add("routes[%d] is a portal route: it can't be public, need a capability or be an agent tool", i)
+			case r.Public || r.Capability != "":
+				add("routes[%d] is a portal route: it can't be public or need a capability", i)
 			}
 		}
 		if r.Machine {

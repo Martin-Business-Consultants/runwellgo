@@ -145,6 +145,20 @@ func (a *API) Notify(ctx context.Context, n Notification) error {
 	return e.Notify(ctx, a.key, n)
 }
 
+// LogoEnv is the core's logo, for an Env that has one.
+type LogoEnv interface {
+	Logo(ctx context.Context) (data []byte, contentType string, err error)
+}
+
+// Logo is the logo from Settings › Appearance and its type (image/png…),
+// or nothing when there's none.
+func (a *API) Logo(ctx context.Context) ([]byte, string, error) {
+	if e, ok := a.h.env.(LogoEnv); ok {
+		return e.Logo(ctx)
+	}
+	return nil, "", nil
+}
+
 // RichText is html cleaned the core's way, with its text and mentions.
 func (a *API) RichText(html string) RichText {
 	if e, ok := a.h.env.(LiveEnv); ok {

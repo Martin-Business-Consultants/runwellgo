@@ -68,11 +68,12 @@
       <Card.Header>
         <Card.Title>What it bills</Card.Title>
         <Card.Description>
-          {#if data.price_set}Set here by {data.set_by}{#if data.agreed_cents}; the client agreed {data.agreed}{data.recurring ? ` ${data.cadence_label}` : ""}{/if}.
+          {#if data.billed_by === "ads"}Billed by its ad fee: each month’s is drafted here once it’s final in <a href={`/engagements/${data.ref}?tab=ads`} class="underline underline-offset-4">Ads</a>, in place of a flat amount.
+          {:else if data.price_set}Set here by {data.set_by}{#if data.agreed_cents}; the client agreed {data.agreed}{data.recurring ? ` ${data.cadence_label}` : ""}{/if}.
           {:else if data.agreed_cents}What the client agreed.
           {:else}Nothing’s agreed with a price yet: set what to bill.{/if}
         </Card.Description>
-        {#if !editing}<Card.Action><Button variant="outline" size="sm" onclick={edit}>Change</Button></Card.Action>{/if}
+        {#if !editing && !data.billed_by}<Card.Action><Button variant="outline" size="sm" onclick={edit}>Change</Button></Card.Action>{/if}
       </Card.Header>
       <Card.Content class="flex flex-col gap-4">
         {#if editing}
@@ -97,10 +98,12 @@
           </form>
         {:else}
           <dl class="grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
-            <div><dt class="text-muted-foreground">{data.recurring ? "Each time" : "Price"}</dt><dd class="text-lg font-semibold tabular-nums">{data.price}</dd>{#if data.recurring}<dd class="text-muted-foreground text-xs">{data.cadence_label}</dd>{/if}</div>
+            {#if !data.billed_by}<div><dt class="text-muted-foreground">{data.recurring ? "Each time" : "Price"}</dt><dd class="text-lg font-semibold tabular-nums">{data.price}</dd>{#if data.recurring}<dd class="text-muted-foreground text-xs">{data.cadence_label}</dd>{/if}</div>{/if}
             <div><dt class="text-muted-foreground">Invoiced</dt><dd class="text-lg font-semibold tabular-nums">{data.invoiced}</dd></div>
             <div><dt class="text-muted-foreground">Paid</dt><dd class="text-lg font-semibold tabular-nums">{data.paid}</dd></div>
-            {#if data.recurring}
+            {#if data.billed_by}
+              <div><dt class="text-muted-foreground">Drafted</dt><dd class="text-lg font-semibold">Monthly, from Ads</dd></div>
+            {:else if data.recurring}
               <div><dt class="text-muted-foreground">Next draft</dt><dd class="text-lg font-semibold tabular-nums">{date(data.next_draft_on)}</dd></div>
             {:else}
               <div><dt class="text-muted-foreground">Left to invoice</dt><dd class="text-lg font-semibold tabular-nums">{data.remaining}</dd></div>
@@ -108,7 +111,7 @@
           </dl>
         {/if}
 
-        {#if !editing && data.price_cents > 0}
+        {#if !editing && data.price_cents > 0 && !data.billed_by}
           <div class="flex flex-wrap items-end gap-3 border-t pt-4">
             {#if data.recurring}
               <p class="text-muted-foreground flex-1 text-sm">Each period’s invoice is drafted on its first day, for you to review and send.</p>
@@ -137,7 +140,7 @@
       <InvoiceList invoices={data.invoices} title="Invoices" />
     {:else}
       <EmptyState variant="inline" icon={Receipt} title="No invoices yet."
-        description={data.recurring ? "This service’s invoice is drafted at the start of each period." : "Invoice it in full or as a deposit above; drafts wait for you to send them."} />
+        description={data.billed_by ? "Each month’s ad fee is drafted here once Ads has it final." : data.recurring ? "This service’s invoice is drafted at the start of each period." : "Invoice it in full or as a deposit above; drafts wait for you to send them."} />
     {/if}
   </div>
 {/if}

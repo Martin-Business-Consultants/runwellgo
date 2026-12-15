@@ -541,6 +541,9 @@ type Decision struct {
 	RecordedByID  int64
 	// Source overrides the write's own (the approval page's "approval link").
 	Source string
+	// NoWork approves without making work of the items (a plugin's signed
+	// document, whose one item is its price).
+	NoWork bool
 }
 
 // decideVersion records the client's decision on a sent version (by link,
@@ -601,7 +604,7 @@ func (t *Tx) decideVersion(e *Engagement, v *AgreementVersion, d Decision) error
 	if err := t.eventFrom(d.Source, "Engagement", e.ID, "agreement."+d.Decision, map[string]any{"version": v.Number}); err != nil {
 		return err
 	}
-	if d.Decision == "approved" {
+	if d.Decision == "approved" && !d.NoWork {
 		return t.spawnTodos(e, v, d.RecordedByID)
 	}
 	return nil

@@ -69,7 +69,29 @@ func (e pluginEnv) Site(ctx context.Context) (plugin.Site, error) {
 	for _, k := range TermKeys {
 		terms[k] = map[string]string{"one": s.Term(k, 1), "other": s.Term(k, 2)}
 	}
-	return plugin.Site{Name: e.a.BrandName(ctx), URL: e.a.BaseURL(), Locale: "en", TimeZone: e.a.zoneName(ctx), Location: e.a.zone(ctx), ContactEmail: email, Terms: terms, MaxUpload: MaxUpload()}, nil
+	logo, err := e.a.attachedBlob(ctx, e.a.store, "Setting", s.ID, "logo")
+	if err != nil {
+		return plugin.Site{}, err
+	}
+	var logoURL string
+	if logo != nil {
+		logoURL = "/api/appearance/logo?v=" + logo.Key[:8]
+	}
+	return plugin.Site{Name: e.a.BrandName(ctx), URL: e.a.BaseURL(), Locale: "en", TimeZone: e.a.zoneName(ctx), Location: e.a.zone(ctx), ContactEmail: email, Terms: terms, MaxUpload: MaxUpload(), LogoURL: logoURL}, nil
+}
+
+// Logo is the logo from Settings › Appearance, for a plugin to draw (a PDF).
+func (e pluginEnv) Logo(ctx context.Context) ([]byte, string, error) {
+	s, err := e.a.settings(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	b, err := e.a.attachedBlob(ctx, e.a.store, "Setting", s.ID, "logo")
+	if err != nil || b == nil {
+		return nil, "", err
+	}
+	data, err := os.ReadFile(e.a.blobPath(b.Key))
+	return data, b.ContentType, err
 }
 
 // SendMail sends m through the install's mail.
@@ -194,6 +216,8 @@ func (e pluginEnv) Records(ctx context.Context, q plugin.Query) ([]map[string]an
 				}
 			}
 		}
+	case "Document":
+		return e.documents(ctx, a.store, q)
 	case "CustomField":
 		// The fields an install records (Settings › Fields), active ones in
 		// order; Status narrows them to a model's (Client, Engagement, Todo).
@@ -243,15 +267,18 @@ func (e pluginEnv) Records(ctx context.Context, q plugin.Query) ([]map[string]an
 		if q.Open {
 			filter("e.closed_at IS NULL")
 		}
-		err = scan(`SELECT e.id, e.ref, e.title, e.label, e.shape, e.closed_at, COALESCE(e.close_outcome, ''), c.id, c.name, c.internal
+		if q.From != "" || q.To != "" {
+			filter(e.closedBetween(ctx, q.From, q.To))
+		}
+		err = scan(`SELECT e.id, e.ref, e.title, e.label, e.shape, COALESCE(e.description, ''), e.closed_at, COALESCE(e.close_outcome, ''), c.id, c.name, c.internal
 			FROM engagements e JOIN clients c ON c.id = e.client_id WHERE `+sqlWhere()+` ORDER BY e.created_at DESC`+limit, func(r *sql.Rows) (map[string]any, error) {
 			var id, clientID int64
-			var eref, title, label, shape, outcome, client string
+			var eref, title, label, shape, description, outcome, client string
 			var closed store.Time
 			var internal bool
-			err := r.Scan(&id, &eref, &title, &label, &shape, &closed, &outcome, &clientID, &client, &internal)
+			err := r.Scan(&id, &eref, &title, &label, &shape, &description, &closed, &outcome, &clientID, &client, &internal)
 			o := engagementRef(id, eref, title)
-			o["title"], o["label"], o["shape"] = title, label, shape
+			o["title"], o["label"], o["shape"], o["description"] = title, label, shape, nullable(description)
 			o["closed"], o["internal"], o["client"] = closed.Valid, internal, clientRef(clientID, client)
 			if closed.Valid {
 				o["close_outcome"], o["closed_at"] = nullable(outcome), closed
@@ -334,6 +361,18 @@ func (e pluginEnv) Records(ctx context.Context, q plugin.Query) ([]map[string]an
 		if q.Open {
 			filter("t.status <> 'done'")
 		}
+		if q.From != "" {
+			filter("t.due_on >= ?", q.From)
+		}
+		if q.To != "" {
+			filter("t.due_on <= ?", q.To)
+		}
+		if q.NoDate {
+			filter("t.due_on IS NULL")
+		}
+		if len(q.EngagementIDs) > 0 {
+			filter("t.engagement_id IN ("+store.Placeholders(len(q.EngagementIDs))+")", idArgs(q.EngagementIDs)...)
+		}
 		err = scan(`SELECT t.id, t.title, t.status, COALESCE(t.due_on, ''), t.client_visible, t.owner_id, u.name, t.scope_item_id, COALESCE(si.description, ''), e.id, e.ref, e.title, c.id, c.name,
 				COALESCE(t.description, ''), t.created_at, t.completed_at,
 				(SELECT json_group_array(json_object('id', ou.id, 'name', ou.name)) FROM assignments a JOIN users ou ON ou.id = a.user_id WHERE a.todo_id = t.id AND a.user_id IS NOT t.owner_id)
@@ -375,6 +414,12 @@ func (e pluginEnv) Records(ctx context.Context, q plugin.Query) ([]map[string]an
 		}
 		if q.Open {
 			filter("cm.resolution IS NULL")
+		}
+		if q.From != "" {
+			filter("cm.due_on >= ?", q.From)
+		}
+		if q.To != "" {
+			filter("cm.due_on <= ?", q.To)
 		}
 		err = scan(`SELECT cm.id, cm.description, COALESCE(cm.due_on, ''), cm.owner_kind, cm.user_id, u.name, cm.contact_id, ct.name, cm.source, cm.resolution, cm.resolution_note,
 			c.id, c.name, e.id, e.ref, e.title
@@ -422,6 +467,8 @@ func (e pluginEnv) Records(ctx context.Context, q plugin.Query) ([]map[string]an
 			o["name"], o["email_address"], o["role"], o["active"] = strOr(name, email), email, role, active
 			return o, err
 		})
+	case "CustomDate":
+		out, err = e.customDates(ctx, q, ref, clientRef, engagementRef)
 	case "Request":
 		byID("rq.id")
 		if q.ClientID != 0 {
@@ -506,6 +553,14 @@ func (e pluginEnv) Write(ctx context.Context, actor plugin.Actor, key string, w 
 			out, err = e.recordEvent(t, key, w)
 		case plugin.WorkChange:
 			out, err = e.changeWork(t, key, w)
+		case plugin.Agreed:
+			out, err = e.agreed(ctx, t, key, w)
+		case plugin.NewClient:
+			out, err = e.addClient(ctx, t, key, w)
+		case plugin.NewDocuments:
+			out, err = e.addPluginDocuments(t, key, w)
+		case []plugin.DocumentChange:
+			out, err = e.changePluginDocuments(t, w)
 		default:
 			err = fmt.Errorf("plugin %s: no write %T", key, w)
 		}

@@ -19,7 +19,8 @@ import (
 
 // Kinds of invoice: all of fixed-price work at once, a deposit on it, the
 // balance after a deposit, or a service's period.
-var kinds = map[string]string{"full": "Invoice", "deposit": "Deposit", "balance": "Balance", "recurring": "Service"}
+// "ads": a month's ad management fee, drafted for the Ads plugin (usage.go).
+var kinds = map[string]string{"full": "Invoice", "deposit": "Deposit", "balance": "Balance", "recurring": "Service", "ads": "Ad management"}
 
 // Invoice is one invoice and its lines.
 type Invoice struct {
@@ -263,6 +264,9 @@ type Billing struct {
 	SetBy         string
 	InvoicedCents int64
 	PaidCents     int64
+	// UsageBy is the plugin that bills it by what it used (ads: a month's
+	// ad fee), in place of a service's amount each period.
+	UsageBy string
 }
 
 func (b *Billing) recurring() bool  { return b.Shape == "recurring" }
@@ -300,19 +304,26 @@ func billings(ctx context.Context, api *plugin.API, ids ...int64) (map[int64]*Bi
 	if err := applyPrices(ctx, api, out); err != nil {
 		return nil, err
 	}
-	trows, err := api.Query(ctx, `SELECT engagement_id, COALESCE(sum(total_cents), 0), COALESCE(sum(total_cents - balance_cents), 0) FROM invoicing_invoices
-		WHERE engagement_id IS NOT NULL AND discarded_at IS NULL AND voided_at IS NULL GROUP BY engagement_id`)
+	if err := applyUsage(ctx, api, out); err != nil {
+		return nil, err
+	}
+	// A month's ad fee counts toward a service's invoicing, never toward
+	// what's left of fixed-price work.
+	trows, err := api.Query(ctx, `SELECT engagement_id, kind = 'ads', COALESCE(sum(total_cents), 0), COALESCE(sum(total_cents - balance_cents), 0) FROM invoicing_invoices
+		WHERE engagement_id IS NOT NULL AND discarded_at IS NULL AND voided_at IS NULL GROUP BY engagement_id, kind = 'ads'`)
 	if err != nil {
 		return nil, err
 	}
 	defer trows.Close()
 	for trows.Next() {
 		var id, total, paid int64
-		if err := trows.Scan(&id, &total, &paid); err != nil {
+		var adFee bool
+		if err := trows.Scan(&id, &adFee, &total, &paid); err != nil {
 			return nil, err
 		}
-		if b := out[id]; b != nil {
-			b.InvoicedCents, b.PaidCents = total, paid
+		if b := out[id]; b != nil && (!adFee || b.recurring()) {
+			b.InvoicedCents += total
+			b.PaidCents += paid
 		}
 	}
 	return out, trows.Err()
@@ -399,7 +410,7 @@ func draftRemaining(ctx context.Context, api *plugin.API, b *Billing, by string)
 
 // draftDue drafts each running service's invoice for the period it's in,
 // once (Task "draft", hourly). Only services the client agreed to, with a
-// price, and not for an internal client.
+// price, not for an internal client, and not one billed by usage (Ads).
 func draftDue(ctx context.Context, api *plugin.API) error {
 	s, err := loadSettings(ctx, api)
 	if err != nil {
@@ -411,7 +422,7 @@ func draftDue(ctx context.Context, api *plugin.API) error {
 	}
 	t := today(ctx, api)
 	for _, b := range all {
-		if !b.recurring() || b.State != "approved" || b.Internal || b.PriceCents <= 0 {
+		if !b.recurring() || b.State != "approved" || b.Internal || b.PriceCents <= 0 || b.UsageBy != "" {
 			continue
 		}
 		inv, fresh, err := draftPeriod(ctx, api, b, s, t, "Runwell")
@@ -428,17 +439,26 @@ func draftDue(ctx context.Context, api *plugin.API) error {
 }
 
 // onEvent drafts what's left of fixed-price work when it's closed as done
-// (a deposit's balance, or the whole of it), for review like any draft.
+// (a deposit's balance, or the whole of it), and what a signed document
+// asks for on signing (a deposit, or all of it), for review like any draft.
 func onEvent(ctx context.Context, api *plugin.API, kind string, data json.RawMessage) error {
-	if kind != "engagement.closed" {
-		return nil
-	}
 	var ev struct {
-		SubjectID int64          `json:"subject_id"`
-		Payload   map[string]any `json:"payload"`
+		SubjectType string         `json:"subject_type"`
+		SubjectID   int64          `json:"subject_id"`
+		Payload     map[string]any `json:"payload"`
 	}
 	if err := json.Unmarshal(data, &ev); err != nil {
 		return err
+	}
+	switch kind {
+	case "agreements.signed":
+		return onSigned(ctx, api, ev.SubjectType, ev.SubjectID, ev.Payload)
+	case "engagement.closed":
+	default:
+		if strings.HasPrefix(kind, "ads.") {
+			return onAds(ctx, api, kind, ev.SubjectType, ev.SubjectID, ev.Payload)
+		}
+		return nil
 	}
 	if str(ev.Payload["outcome"]) != "completed" {
 		return nil
@@ -450,6 +470,34 @@ func onEvent(ctx context.Context, api *plugin.API, kind string, data json.RawMes
 	inv, err := draftRemaining(ctx, api, b, "Runwell")
 	if err != nil || inv == nil {
 		return err
+	}
+	_, _ = api.RecordEvent(ctx, plugin.Event{Record: fmt.Sprintf("Engagement:%d", b.EngagementID), Kind: "invoicing.drafted",
+		Payload: map[string]any{"invoice_id": inv.ID, "amount": money(inv.TotalCents), "kind": inv.Kind}})
+	return nil
+}
+
+// onSigned drafts the deposit a signed document asks for, once the work is
+// approved at its price (the agreements plugin did that before saying so).
+func onSigned(ctx context.Context, api *plugin.API, typ string, id int64, payload map[string]any) error {
+	pct, _ := num(payload["deposit_percent"])
+	if typ != "Engagement" || pct <= 0 || payload["agreement_version_id"] == nil {
+		return nil
+	}
+	b, err := billing(ctx, api, id)
+	if err != nil || b.recurring() || b.Internal || b.PriceCents <= 0 {
+		return nil //nolint:nilerr // gone, or not ours to bill
+	}
+	var inv *Invoice
+	if pct >= 100 {
+		inv, err = draftRemaining(ctx, api, b, "Runwell")
+	} else {
+		inv, err = draftDeposit(ctx, api, b, (b.PriceCents*pct+50)/100, "Runwell")
+	}
+	if err != nil || inv == nil {
+		if err != nil {
+			api.Log(fmt.Sprintf("no deposit drafted for engagement %d: %v", id, err))
+		}
+		return nil
 	}
 	_, _ = api.RecordEvent(ctx, plugin.Event{Record: fmt.Sprintf("Engagement:%d", b.EngagementID), Kind: "invoicing.drafted",
 		Payload: map[string]any{"invoice_id": inv.ID, "amount": money(inv.TotalCents), "kind": inv.Kind}})

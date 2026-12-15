@@ -323,6 +323,11 @@ var discard = handler(func(ctx context.Context, api *plugin.API, req *plugin.Req
 	if _, err := api.Exec(ctx, `UPDATE invoicing_invoices SET discarded_at = ?, updated_at = ? WHERE id = ?`, now(), now(), id); err != nil {
 		return nil, err
 	}
+	if inv.Kind == "ads" {
+		// Ads marks the month not billed.
+		_, _ = api.RecordEvent(ctx, plugin.Event{Record: fmt.Sprintf("Engagement:%d", inv.EngagementID), Kind: "invoicing.discarded",
+			Payload: map[string]any{"invoice_id": id, "kind": inv.Kind, "period": inv.PeriodStart}})
+	}
 	return map[string]any{"summary": "Discarded the draft.", "id": id}, nil
 })
 
@@ -485,7 +490,12 @@ func billingJSON(ctx context.Context, api *plugin.API, b *Billing) (map[string]a
 		"agreed_cents": b.AgreedCents, "agreed": money(b.AgreedCents), "agreed_cadence": nullStr(b.AgreedCadence),
 		"price_cents": b.PriceCents, "price": money(b.PriceCents), "cadence": nullStr(b.Cadence), "price_set": b.PriceSet, "set_by": nullStr(b.SetBy),
 		"invoiced_cents": b.InvoicedCents, "invoiced": money(b.InvoicedCents), "paid_cents": b.PaidCents, "paid": money(b.PaidCents),
-		"invoices": list,
+		"invoices": list, "billed_by": nil,
+	}
+	if b.recurring() && b.UsageBy != "" {
+		out["billed_by"] = b.UsageBy
+		out["summary"] = fmt.Sprintf("%s %s is billed by its ad fee: each month's is drafted here once Ads has it final; %s invoiced, %s paid.", b.Ref, b.Title, money(b.InvoicedCents), money(b.PaidCents))
+		return out, nil
 	}
 	if b.recurring() {
 		out["cadence_label"] = cadenceLabels[b.Cadence]
@@ -532,6 +542,9 @@ var draftFixed = handler(func(ctx context.Context, api *plugin.API, req *plugin.
 		return nil, err
 	}
 	by := callerName(req)
+	if b.recurring() && b.UsageBy != "" {
+		return nil, refused("Its ad fee is drafted each month from Ads (draft_ad_invoice drafts a final month now).")
+	}
 	if b.recurring() {
 		// A service: this period's invoice, now rather than on its day.
 		s, err := loadSettings(ctx, api)
@@ -555,21 +568,13 @@ var draftFixed = handler(func(ctx context.Context, api *plugin.API, req *plugin.
 	}
 	switch str(in["portion"]) {
 	case "deposit":
-		if b.InvoicedCents > 0 {
-			return nil, refused("A deposit comes first: this has already been invoiced.")
-		}
 		amount, _ := num(in["amount_cents"])
 		if amount <= 0 {
 			pct, _ := num(in["percent"])
 			amount = b.PriceCents * pct / 100
 		}
-		if amount <= 0 || amount >= b.PriceCents {
-			return nil, invalid("percent", "must make a deposit of more than nothing and less than the whole "+money(b.PriceCents))
-		}
-		share := (amount*100 + b.PriceCents/2) / b.PriceCents
-		inv := &Invoice{ClientID: b.ClientID, EngagementID: b.EngagementID, Kind: "deposit", CreatedBy: by,
-			Lines: []Line{{Description: fmt.Sprintf("Deposit (%d%%): %s %s", share, b.Ref, b.Title), AmountCents: amount}}}
-		if _, err := newDraft(ctx, api, inv); err != nil {
+		inv, err := draftDeposit(ctx, api, b, amount, by)
+		if err != nil {
 			return nil, err
 		}
 		return draftAnswer(ctx, api, inv)
@@ -585,6 +590,24 @@ var draftFixed = handler(func(ctx context.Context, api *plugin.API, req *plugin.
 	}
 	return nil, invalid("portion", "must be full or deposit")
 })
+
+// draftDeposit drafts a deposit of amount on fixed-price work, before
+// anything else of it is invoiced.
+func draftDeposit(ctx context.Context, api *plugin.API, b *Billing, amount int64, by string) (*Invoice, error) {
+	if b.InvoicedCents > 0 {
+		return nil, refused("A deposit comes first: this has already been invoiced.")
+	}
+	if amount <= 0 || amount >= b.PriceCents {
+		return nil, invalid("percent", "must make a deposit of more than nothing and less than the whole "+money(b.PriceCents))
+	}
+	share := (amount*100 + b.PriceCents/2) / b.PriceCents
+	inv := &Invoice{ClientID: b.ClientID, EngagementID: b.EngagementID, Kind: "deposit", CreatedBy: by,
+		Lines: []Line{{Description: fmt.Sprintf("Deposit (%d%%): %s %s", share, b.Ref, b.Title), AmountCents: amount}}}
+	if _, err := newDraft(ctx, api, inv); err != nil {
+		return nil, err
+	}
+	return inv, nil
+}
 
 func draftAnswer(ctx context.Context, api *plugin.API, inv *Invoice) (any, error) {
 	inv, err := invoiceByID(ctx, api, inv.ID)

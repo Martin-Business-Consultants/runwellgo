@@ -33,13 +33,17 @@ import Plus from "@lucide/svelte/icons/plus";
 import MessageSquare from "@lucide/svelte/icons/message-square";
 import MessagesSquare from "@lucide/svelte/icons/messages-square";
 import CheckCheck from "@lucide/svelte/icons/check-check";
+import FilePenLine from "@lucide/svelte/icons/file-pen-line";
+import Funnel from "@lucide/svelte/icons/funnel";
+import Images from "@lucide/svelte/icons/images";
 
 const icons = {
   puzzle: Puzzle, clock: Clock, history: History, timer: Timer, hand: Hand, calendar: Calendar, "chart-bar": ChartBar,
   "chart-line": ChartLine, "file-text": FileText, users: Users, briefcase: Briefcase, "list-checks": ListChecks, star: Star,
   bell: Bell, settings: Settings, globe: Globe, "dollar-sign": DollarSign, receipt: Receipt, mail: Mail, inbox: Inbox,
   "book-open": BookOpen, code: Code, zap: Zap, shield: Shield, sun: Sun, gauge: Gauge, megaphone: Megaphone, plug: Plug, plus: Plus,
-  "message-square": MessageSquare, "messages-square": MessagesSquare, "check-check": CheckCheck,
+  "message-square": MessageSquare, "messages-square": MessagesSquare, "check-check": CheckCheck, "file-pen-line": FilePenLine, funnel: Funnel,
+  images: Images,
 };
 
 export const pluginIcon = (name) => icons[name] || Puzzle;

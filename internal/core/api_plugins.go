@@ -62,6 +62,27 @@ func (a *App) pluginRoutes(mux *http.ServeMux) {
 	a.handle(mux, "GET /api/plugin_screens/{key}", a.pluginScreens)
 	// A plugin's own routes, as its manifest declares them.
 	a.handle(mux, "/api/x/{key}/{rest...}", a.pluginRoute, open)
+	// Addresses plugins gave out before (a website form's), served as the
+	// public route they name while the plugin is on.
+	for _, m := range builtinPlugins() {
+		for _, ad := range m.Manifest.Addresses {
+			if strings.HasPrefix(ad.Path, "/api") || !strings.HasPrefix(ad.Path, "/") {
+				continue
+			}
+			key, to := m.Manifest.Key, ad.To
+			a.handle(mux, ad.Method+" "+ad.Path, func(c *Ctx) error {
+				rest := pathParam.ReplaceAllStringFunc(to, func(seg string) string {
+					return url.PathEscape(c.Param(pathParam.FindStringSubmatch(seg)[1]))
+				})
+				if rt, _ := m.Manifest.Match(ad.Method, rest); rt == nil || !rt.Public {
+					return apierr.NotFound("There's nothing here.")
+				}
+				c.R.SetPathValue("key", key)
+				c.R.SetPathValue("rest", strings.TrimPrefix(rest, "/"))
+				return a.pluginRoute(c)
+			}, open)
+		}
+	}
 }
 
 // ---- Settings › Plugins ------------------------------------------------------
@@ -692,7 +713,14 @@ func (a *App) pluginTools() []*toolSpec {
 			if t == nil || slices.ContainsFunc(a.tools, func(o *toolSpec) bool { return o.Name == t.Name }) {
 				continue
 			}
-			spec := &toolSpec{Name: t.Name, Summary: t.Title, Notes: t.Description, Method: strings.ToUpper(r.Method), Path: "/api/x/" + p.Key + r.Path}
+			spec := &toolSpec{Name: t.Name, Summary: t.Title, Notes: t.Description, Method: strings.ToUpper(r.Method), Path: "/api/x/" + p.Key + r.Path, Confirm: t.Confirm}
+			if r.Portal {
+				// A portal route's tool is the client's agent's (/portal/mcp), never staff's.
+				if !p.Granted.Portal {
+					continue
+				}
+				spec.rt = &route{auth: true, portal: true}
+			}
 			// The route's {name} segments are the tool's path arguments.
 			for _, m := range pathParam.FindAllStringSubmatch(r.Path, -1) {
 				spec.Params = append(spec.Params, toolParam{Name: m[1], In: "path", Type: "string", Desc: "The " + strings.ReplaceAll(m[1], "_", " ") + ".", Required: true})

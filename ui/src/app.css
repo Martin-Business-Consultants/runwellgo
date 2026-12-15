@@ -273,6 +273,30 @@
 	}
 }
 
+/* An agreement on paper (plugins/agreements): the document's words, in its
+   look's accent. Always ink on white, as it prints, in dark mode too. */
+@layer components {
+	.agreements-body {
+		@apply text-[0.95rem] leading-relaxed;
+		> * + * { margin-block-start: 0.7rem; }
+		:is(h1, h2, h3, h4) { @apply mt-6 font-bold tracking-tight; }
+		h1 { @apply text-xl; } h2 { @apply text-lg; } h3 { @apply text-base; } h4 { @apply text-sm; }
+		a { @apply text-(--agreements-accent) underline underline-offset-2; }
+		ul { @apply list-disc ps-5; }
+		ol { @apply list-decimal ps-5; }
+		li + li { @apply mt-1; }
+		blockquote { @apply border-s-2 border-[#D9DADE] ps-3 text-[#6B6E76]; }
+		code { @apply rounded-sm bg-[#F5F6FA] px-1 text-[0.9em]; }
+		pre { @apply overflow-x-auto rounded-md bg-[#F5F6FA] px-3 py-2 text-xs; }
+		hr { @apply my-6 border-[#D9DADE]; }
+		table { @apply w-full text-sm; }
+		:is(td, th) { @apply border-b border-[#D9DADE] py-1.5 pe-3 text-start align-top; }
+	}
+	.agreements-paper[data-layout="modern"] :is(.agreements-body :is(h1, h2, h3, h4), .agreements-heading) {
+		@apply text-(--agreements-accent);
+	}
+}
+
 /* A {{ merge tag }}, in a message and in its sidebar. */
 @layer components {
 	.merge-tag {

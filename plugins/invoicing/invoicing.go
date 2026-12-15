@@ -10,7 +10,8 @@
 //
 // What it bills is what the client agreed (the engagement's approved
 // agreement: fixed scope's total, or a service's amount per period), unless
-// someone sets another price on the engagement's Invoices tab.
+// someone sets another price on the engagement's Invoices tab, or another
+// plugin bills it by usage (Ads: each final month's ad fee, usage.go).
 //
 // The QuickBooks side follows the Rails plugin
 // (github.com/Martin-Business-Consultants/runwell-quickbooks): the install's
@@ -65,6 +66,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS "index_invoicing_invoices_on_token" ON "invoic
 CREATE UNIQUE INDEX IF NOT EXISTS "index_invoicing_invoices_on_period" ON "invoicing_invoices" ("engagement_id", "period_start");
 CREATE TABLE IF NOT EXISTS "invoicing_lines" ("id" integer PRIMARY KEY AUTOINCREMENT NOT NULL, "invoice_id" integer NOT NULL, "position" integer NOT NULL, "description" text NOT NULL, "amount_cents" integer NOT NULL);
 CREATE INDEX IF NOT EXISTS "index_invoicing_lines_on_invoice_id" ON "invoicing_lines" ("invoice_id");
+CREATE TABLE IF NOT EXISTS "invoicing_usage" ("engagement_id" integer PRIMARY KEY NOT NULL, "billed_by" varchar NOT NULL, "updated_at" varchar NOT NULL);
 `
 
 func param(name, typ, desc string, required bool) plugin.ToolParam {
@@ -89,7 +91,7 @@ func Module() *plugin.Module {
 				Tables: true, RecordsRead: true, RecordsWrite: true, Metrics: true, Mail: true, Secrets: true,
 				HTTP: []string{intuitTokens, intuitRevoke, qboProduction, qboSandbox},
 			},
-			Hooks: []string{"engagement.closed"},
+			Hooks: append([]string{"engagement.closed", "agreements.signed"}, usageHooks...),
 			Capabilities: []plugin.Capability{
 				{Key: manage, Label: "See and send invoices", Roles: []string{"owner", "manager"}},
 			},

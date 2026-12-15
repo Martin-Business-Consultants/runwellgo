@@ -207,7 +207,7 @@ func TestSwitchingOnNeverGrantsPrivateHTTP(t *testing.T) {
 	}
 }
 
-// A portal route needs the portal grant, and can't be public or a tool.
+// A portal route needs the portal grant, and can't be public.
 func TestPortalRouteValidation(t *testing.T) {
 	t.Parallel()
 	h := func(context.Context, *API, *Request) (*Response, error) { return nil, nil }
